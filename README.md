@@ -23,7 +23,7 @@ This project is licensed under the **Apache 2.0 License**.
 - A Debian or Ubuntu based distribution with `ca-certificates` and `update-ca-certificates`
 - **OpenSSL**, used to check every certificate before it's imported
 - **cURL**, needed only for `-t`
-- **Root privileges** (`sudo`) for `-u` and `-r`
+- **Root privileges** (`sudo`) for updating (the default, or `-u`) and `-r`
 
 The script checks for the commands it needs and lists any that are missing. On Debian or Ubuntu, install them with:
 ```sh
@@ -36,51 +36,55 @@ sudo apt-get install ca-certificates openssl curl
    sudo cp update-wsl-ca-certificates.sh /usr/local/bin/
    sudo chmod +x /usr/local/bin/update-wsl-ca-certificates.sh
    ```
-2. The script uses `/mnt/c/WINDOWS/System32/WindowsPowerShell/v1.0/powershell.exe`. If that path doesn't exist, it looks for `powershell.exe` on `PATH`. You can also set the path yourself with the `POWERSHELL` environment variable (use `sudo env POWERSHELL=... update-wsl-ca-certificates.sh -u`, because `sudo` drops most environment variables).
+2. The script uses `/mnt/c/WINDOWS/System32/WindowsPowerShell/v1.0/powershell.exe`. If that path doesn't exist, it looks for `powershell.exe` on `PATH`. You can also set the path yourself with the `POWERSHELL` environment variable (use `sudo env POWERSHELL=... update-wsl-ca-certificates.sh`, because `sudo` drops most environment variables).
 
 ## Usage
 ```sh
 sudo update-wsl-ca-certificates.sh [options]
 ```
 
+With no action option (`-u`, `-r`, `-t` or `-l`), the script updates, like `update-ca-certificates`. So `sudo update-wsl-ca-certificates.sh` is the same as `sudo update-wsl-ca-certificates.sh -u`.
+
 ### Options
 | Option | Description | Needs root |
 | --- | --- | --- |
-| `-u` | Update: replace the imported Windows certificates in WSL with the current ones | Yes |
-| `-r` | Reset: remove all imported Windows certificates and go back to the distribution's defaults. Use it alone | Yes |
-| `-i` | Also import intermediate CAs from the Windows `CA` store. Use it with `-u` or `-n` | — |
-| `-t URL` | Test an HTTPS URL or `host[:port][/path]` against the WSL certificate store | No |
-| `-n` | Dry-run: list the certificates that `-u` would import, without changing anything | No |
-| `-d` | Debug: detailed logs | — |
-| `-v` | Verbose: even more detailed logs, including curl's full output for `-t` | — |
-| `-h` | Show help | — |
+| `-u`, `--update` | Update: replace the imported Windows certificates in WSL with the current ones. This is the default | Yes |
+| `-r`, `--remove` | Remove: delete the imported Windows certificates and rebuild the WSL certificate store. Certificates you added yourself are kept. Use it alone | Yes |
+| `-i`, `--intermediates` | Also import intermediate CAs from the Windows `CA` store. Use it with an update or `-l` | — |
+| `-t URL`, `--test URL` | Test an HTTPS URL or `host[:port][/path]` against the WSL certificate store | No |
+| `-l`, `--list` | List the certificates that an update would import, without changing anything | No |
+| `-d`, `--debug` | Debug: detailed logs | — |
+| `-v`, `--verbose` | Verbose: even more detailed logs, including curl's full output for `-t` | — |
+| `-h`, `--help` | Show help | — |
 
-Only one of `-u`, `-t` and `-n` can be used at a time. `-r` must be used alone (apart from `-d` or `-v`), and `-d` can't be combined with `-v`. The script stops with an error if you combine options that don't go together.
+Only one of `-u`, `-t` and `-l` can be used at a time. `-r` must be used alone (apart from `-d` or `-v`), and `-d` can't be combined with `-v`. The script stops with an error if you combine options that don't go together.
+
+Every option has a long form. `--test` takes its URL as the next argument or after `=` (`--test=example.com`). Short options can be grouped, for example `-li` for `-l -i`.
 
 ### Intermediate certificates (`-i`)
-By default only root certificates are imported. Some corporate setups also need intermediate certificates, because servers don't always send the full chain. `-i` adds the certificates from the Windows `CA` store. Self-signed certificates in that store are skipped, so they are never treated as trusted roots. Run `update-wsl-ca-certificates.sh -n -i` first to see what would be added.
+By default only root certificates are imported. Some corporate setups also need intermediate certificates, because servers don't always send the full chain. `-i` adds the certificates from the Windows `CA` store. Self-signed certificates in that store are skipped, so they are never treated as trusted roots. Run `update-wsl-ca-certificates.sh -l -i` first to see what would be added.
 
 ### Examples
 
 List the certificates that would be imported, without changing anything:
 ```sh
-update-wsl-ca-certificates.sh -n
+update-wsl-ca-certificates.sh -l
 ```
 
 Replace the imported certificates with the current Windows root certificates:
 ```sh
-sudo update-wsl-ca-certificates.sh -u
+sudo update-wsl-ca-certificates.sh
 ```
 
 Include intermediate CAs, with debug logs:
 ```sh
-sudo update-wsl-ca-certificates.sh -u -i -d
+sudo update-wsl-ca-certificates.sh -i -d
 ```
 
 Check that a site validates:
 ```sh
 update-wsl-ca-certificates.sh -t example.com
-update-wsl-ca-certificates.sh -t https://internal.example.com:8443/health
+update-wsl-ca-certificates.sh --test https://internal.example.com:8443/health
 ```
 
 Remove everything that was imported from Windows:
@@ -100,7 +104,7 @@ The script exits with `0` on success and `1` on any error, including a failed `-
 ## Debugging
 Run any action with `-d` or `-v` to see each certificate that is exported or skipped:
 ```sh
-update-wsl-ca-certificates.sh -n -d
+update-wsl-ca-certificates.sh -l -d
 ```
 
 Inspect an imported certificate:
@@ -109,7 +113,7 @@ openssl x509 -in /usr/local/share/ca-certificates/windows/<thumbprint>.crt -noou
 ```
 
 When `-t` fails, the message says what kind of failure it was:
-- **Certificate verification failed:** the server's certificate isn't trusted, or doesn't match the host name. Try `-u`, or `-u -i` if the server doesn't send its intermediate certificates.
+- **Certificate verification failed:** the server's certificate isn't trusted, or doesn't match the host name. Run an update, or an update with `-i` if the server doesn't send its intermediate certificates.
 - **TLS error:** a TLS problem other than trust, for example a protocol or cipher mismatch.
 - **Could not resolve host, Could not connect, or Connection timed out:** a network problem, not a certificate problem.
 

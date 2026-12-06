@@ -22,7 +22,7 @@ STAGE_DIR=""
 ACTION=""
 ACTION_FLAG=""
 DOMAIN=""
-RESET_CERTS=false
+REMOVE_CERTS=false
 INCLUDE_INTERMEDIATE=false
 DEBUG=false
 VERBOSE=false
@@ -34,29 +34,30 @@ VERBOSE=false
 print_help() {
     echo -e "${BLUE}Usage:${NC} sudo $0 [OPTIONS]"
     echo -e "\nOptions:"
-    echo -e "  -u        Update certificates from Windows to WSL (needs root)"
-    echo -e "  -r        Remove previously imported Windows certificates (needs root)"
-    echo -e "  -i        Also import intermediate CAs (Windows 'CA' store) with -u or -n"
-    echo -e "  -t URL    Test an HTTPS URL or host[:port][/path] against the WSL certificates"
-    echo -e "  -n        Dry-run (list certificates that would be imported, no changes)"
-    echo -e "  -d        Debug mode (detailed logs)"
-    echo -e "  -v        Verbose mode (even more detailed logs)"
-    echo -e "  -h        Show this help message"
+    echo -e "  -u, --update          Update certificates from Windows to WSL (default; needs root)"
+    echo -e "  -r, --remove          Remove previously imported Windows certificates (needs root)"
+    echo -e "  -i, --intermediates   Also import intermediate CAs (Windows 'CA' store) with -u or -l"
+    echo -e "  -t, --test URL        Test an HTTPS URL or host[:port][/path] against the WSL certificates"
+    echo -e "  -l, --list            List certificates that would be imported (no changes)"
+    echo -e "  -d, --debug           Debug mode (detailed logs)"
+    echo -e "  -v, --verbose         Verbose mode (even more detailed logs)"
+    echo -e "  -h, --help            Show this help message"
+    echo -e "\n  With no -u, -r, -t or -l, the script updates (same as -u)."
 
     echo -e "\n${YELLOW}Flag Compatibility:${NC}"
-    echo -e "  - Only one of ${RED}-u${NC} (update), ${RED}-t${NC} (test) and ${RED}-n${NC} (dry-run) can be used at a time."
-    echo -e "  - ${RED}-r${NC} (reset) must be used alone (only ${RED}-d${NC} or ${RED}-v${NC} can be added)."
-    echo -e "  - ${RED}-i${NC} (intermediates) only works with ${RED}-u${NC} or ${RED}-n${NC}."
+    echo -e "  - Only one of ${RED}-u${NC} (update), ${RED}-t${NC} (test) and ${RED}-l${NC} (list) can be used at a time."
+    echo -e "  - ${RED}-r${NC} (remove) must be used alone (only ${RED}-d${NC} or ${RED}-v${NC} can be added)."
+    echo -e "  - ${RED}-i${NC} (intermediates) only works with ${RED}-u${NC} or ${RED}-l${NC}."
     echo -e "  - Cannot use both ${RED}-d${NC} (debug) and ${RED}-v${NC} (verbose) together."
 
     echo -e "\n${BLUE}Usage Examples:${NC}"
-    echo -e "  sudo $0 -u"
+    echo -e "  sudo $0"
     echo -e "    → Replaces the imported Windows certificates in WSL with the current ones."
     echo -e "  $0 -t example.com"
     echo -e "    → Tests if 'example.com' validates with the WSL certificates."
-    echo -e "  $0 -n -i"
+    echo -e "  $0 -l -i"
     echo -e "    → Lists root and intermediate certificates that would be imported."
-    echo -e "  sudo $0 -u -d"
+    echo -e "  sudo $0 -d"
     echo -e "    → Updates certificates with debug logs enabled."
 }
 
@@ -78,6 +79,7 @@ is_chatty() {
 require_root() {
     if [ "$EUID" -ne 0 ]; then
         log ERROR "This action changes the system certificate store. Run it with sudo."
+        log ERROR "Use -l to list certificates without root, or -h for help."
         exit 1
     fi
 }
@@ -217,11 +219,11 @@ export_windows_certs() {
 }
 
 # ============================
-# Dry-Run: List Certificates Only
+# List Certificates Only (no changes)
 # ============================
 
-dry_run_list_certs() {
-    log INFO "Performing dry-run: nothing in WSL will be changed."
+list_certs() {
+    log INFO "Listing certificates: nothing in WSL will be changed."
     export_windows_certs
 
     local cert count=0
@@ -231,7 +233,7 @@ dry_run_list_certs() {
         echo "  $(openssl x509 -in "$cert" -noout -subject -enddate 2> /dev/null | paste -sd '|' | sed 's/|/ | /')"
     done
 
-    log SUCCESS "Dry-run completed: $count certificates would be imported."
+    log SUCCESS "$count certificates would be imported."
 }
 
 # ============================
@@ -322,7 +324,7 @@ test_certificate() {
 # Remove imported Windows certificates
 # ============================
 
-reset_wsl_certs() {
+remove_wsl_certs() {
     log INFO "Removing imported Windows certificates..."
     if ! rm -rf "$WSL_CERT_IMPORT_DIR"; then
         log ERROR "Failed to remove $WSL_CERT_IMPORT_DIR."
@@ -332,7 +334,7 @@ reset_wsl_certs() {
         log ERROR "Failed to update CA certificates."
         exit 1
     fi
-    log SUCCESS "WSL root certificates reset to the system defaults."
+    log SUCCESS "Removed imported Windows certificates and rebuilt the WSL certificate store."
 }
 
 # ============================
@@ -342,7 +344,7 @@ reset_wsl_certs() {
 set_action() {
     local action=$1 flag=$2
     if [ -n "$ACTION" ] && [ "$ACTION" != "$action" ]; then
-        log ERROR "Options -$ACTION_FLAG and -$flag cannot be used together."
+        log ERROR "Options $ACTION_FLAG and $flag cannot be used together."
         print_help
         exit 1
     fi
@@ -350,12 +352,57 @@ set_action() {
     ACTION_FLAG=$flag
 }
 
-while getopts "ut:ndvhri" opt; do
+# getopts only knows short options, so translate long ones first:
+# --name becomes -x, and --test=URL or --test URL becomes -t URL
+args=()
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --) args+=("$@"); break ;;
+        --update) args+=(-u) ;;
+        --remove) args+=(-r) ;;
+        --intermediates) args+=(-i) ;;
+        --list) args+=(-l) ;;
+        --debug) args+=(-d) ;;
+        --verbose) args+=(-v) ;;
+        --help) args+=(-h) ;;
+        --test=*) args+=(-t "${1#--test=}") ;;
+        --test)
+            if [ "$#" -lt 2 ]; then
+                log ERROR "Option --test needs a URL."
+                exit 1
+            fi
+            args+=(-t "$2")
+            shift
+            ;;
+        --update=*|--remove=*|--intermediates=*|--list=*|--debug=*|--verbose=*|--help=*)
+            log ERROR "Option ${1%%=*} does not take a value."
+            exit 1
+            ;;
+        --*)
+            log ERROR "Invalid option: $1"
+            print_help
+            exit 1
+            ;;
+        # A short group ending in t (-t, -dt) takes the next argument as the URL as is
+        -[udlvhri]*t)
+            args+=("$1")
+            if [ "$#" -ge 2 ]; then
+                args+=("$2")
+                shift
+            fi
+            ;;
+        *) args+=("$1") ;;
+    esac
+    shift
+done
+set -- ${args[@]+"${args[@]}"}
+
+while getopts "ut:ldvhri" opt; do
     case "$opt" in
-        u) set_action update u ;;
-        t) set_action test t; DOMAIN="$OPTARG" ;;
-        n) set_action dry-run n ;;
-        r) RESET_CERTS=true ;;
+        u) set_action update "-u/--update" ;;
+        t) set_action test "-t/--test"; DOMAIN="$OPTARG" ;;
+        l) set_action list "-l/--list" ;;
+        r) REMOVE_CERTS=true ;;
         i) INCLUDE_INTERMEDIATE=true ;;
         d) DEBUG=true ;;
         v) VERBOSE=true ;;
@@ -372,19 +419,25 @@ if [ "$#" -gt 0 ]; then
 fi
 
 if [ "$DEBUG" = true ] && [ "$VERBOSE" = true ]; then
-    log ERROR "Options -d and -v cannot be used together."
+    log ERROR "Options -d/--debug and -v/--verbose cannot be used together."
     exit 1
 fi
 
-# -u already replaces the whole imported set, and resetting first would leave
+# -u already replaces the whole imported set, and removing first would leave
 # the store without the Windows certificates if the export then failed
-if [ "$RESET_CERTS" = true ] && [ -n "$ACTION" ]; then
-    log ERROR "Option -r cannot be used with -$ACTION_FLAG."
+if [ "$REMOVE_CERTS" = true ] && [ -n "$ACTION" ]; then
+    log ERROR "Option -r/--remove cannot be used with $ACTION_FLAG."
     exit 1
 fi
 
-if [ "$INCLUDE_INTERMEDIATE" = true ] && [ "$ACTION" != "update" ] && [ "$ACTION" != "dry-run" ]; then
-    log ERROR "Option -i can only be used with -u or -n."
+# Like update-ca-certificates, update when no other action is given
+if [ "$REMOVE_CERTS" = false ] && [ -z "$ACTION" ]; then
+    ACTION=update
+    ACTION_FLAG="-u/--update"
+fi
+
+if [ "$INCLUDE_INTERMEDIATE" = true ] && [ "$ACTION" != "update" ] && [ "$ACTION" != "list" ]; then
+    log ERROR "Option -i/--intermediates can only be used with an update or -l/--list."
     exit 1
 fi
 
@@ -403,16 +456,12 @@ if [ "$ACTION" = "update" ]; then
 elif [ "$ACTION" = "test" ]; then
     require_commands curl
     test_certificate
-elif [ "$ACTION" = "dry-run" ]; then
+elif [ "$ACTION" = "list" ]; then
     require_commands "${EXPORT_COMMANDS[@]}" paste sed
     find_powershell
-    dry_run_list_certs
-elif [ "$RESET_CERTS" = true ]; then
+    list_certs
+else
     require_root
     require_commands update-ca-certificates
-    reset_wsl_certs
-else
-    log ERROR "No action specified."
-    print_help
-    exit 1
+    remove_wsl_certs
 fi
